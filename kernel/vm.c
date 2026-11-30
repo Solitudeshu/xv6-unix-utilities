@@ -452,20 +452,42 @@ copyinstr(pagetable_t pagetable, uint64 psz, char *dst, uint64 srcva,
   }
 }
 
-// allocate and map user memory if process is referencing a page
-// that was lazily allocated in sys_sbrk().
-// returns 0 if va is invalid or already mapped, or if
-// out of physical memory, and physical address if successful.
+// Resolve a COW write fault or allocate a lazy sys_sbrk() page.
+// read is nonzero for a load, zero for a store (including copyout).
+// Return the physical address on success, or 0 for an invalid access/OOM.
 uint64
 vmfault(pagetable_t pagetable, uint64 psz, uint64 va, int read)
 {
   uint64 mem;
+  pte_t *pte;
 
-  if (va >= psz)
+  if (va >= psz || va >= MAXVA)
     return 0;
   va = PGROUNDDOWN(va);
-  if (ismapped(pagetable, va)) {
-    return 0;
+  pte = walk(pagetable, va, 0);
+  if (pte && (*pte & PTE_V)) {
+    // Never turn user text or the inaccessible stack guard into writable memory.
+    if (read || (*pte & PTE_U) == 0 || (*pte & PTE_COW) == 0 ||
+        (*pte & PTE_W))
+      return 0;
+
+    uint64 pa = PTE2PA(*pte);
+    uint flags = (PTE_FLAGS(*pte) | PTE_W) & ~PTE_COW;
+    // With one owner, no other process can introduce a new shared reference.
+    if (krefcount((void *)pa) == 1) {
+      *pte = PA2PTE(pa) | flags;
+      sfence_vma();
+      return pa;
+    }
+
+    mem = (uint64)kalloc();
+    if (mem == 0)
+      return 0;
+    memmove((void *)mem, (void *)pa, PGSIZE);
+    *pte = PA2PTE(mem) | flags;
+    sfence_vma();
+    kfree((void *)pa);
+    return mem;
   }
   mem = (uint64)kalloc();
   if (mem == 0)
