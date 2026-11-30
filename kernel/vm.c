@@ -354,7 +354,9 @@ copyout(pagetable_t pagetable, uint64 psz, uint64 dstva, char *src, uint64 len)
       return -1;
 
     pa0 = walkaddr(pagetable, va0);
-    if (pa0 == 0) {
+    pte = walk(pagetable, va0, 0);
+    // Kernel writes use physical addresses, so hardware cannot trigger COW.
+    if (pa0 == 0 || (pte && (*pte & PTE_COW))) {
       if ((pa0 = vmfault(pagetable, psz, va0, 0)) == 0) {
         return -1;
       }
