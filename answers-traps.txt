@@ -1,0 +1,23 @@
+Câu 1. Thanh ghi truyền đối số
+Theo quy ước gọi hàm RISC-V, tám thanh ghi a0 đến a7 được dùng để truyền các đối số nguyên hoặc con trỏ đầu tiên. Trong lời gọi printf của main, a0 chứa địa chỉ chuỗi định dạng, a1 chứa kết quả f(8) + 1 và a2 chứa 13. Hai lệnh trong user/call.asm cho thấy cách chuẩn bị hai đối số số nguyên:
+  24: li a2,13
+  26: li a1,12
+
+Câu 2. Lời gọi f và g
+Trong mã C, main gọi f(8), còn f gọi g(8). Trong mã máy của main, không có lệnh nhảy đến f hay g. Trình biên dịch đã tối ưu các lời gọi và tính trước biểu thức: g(8) = 8 + 3 = 11, nên f(8) + 1 = 12. Tại 0x26, main nạp trực tiếp 12 vào a1.
+
+Câu 3. Địa chỉ của printf
+Trong bản build này, printf bắt đầu tại 0x6fe. Ở dòng dưới, 0x30 là địa chỉ của lệnh gọi trong main, còn 0x6fe là đích nhảy:
+  30: 6ce000ef  jal 6fe <printf>
+
+Câu 4. Giá trị ra khi chuyển vào printf
+Lệnh gọi lưu địa chỉ của lệnh kế tiếp vào ra để printf có thể quay về main. Trong bản build này, lệnh gọi là jal tại 0x30, dài 4 byte, nên ra = 0x34. Dòng kế tiếp chuẩn bị đối số cho exit(0):
+  34: 4501      li a0,0
+
+Câu 5. Thứ tự byte và kết quả in
+Chạy đoạn ví dụ của đề trong xv6 thu được: HE110 World
+Với %x, số 57616 được in ở hệ 16 thành E110. Chữ H đứng trước %x có sẵn trong chuỗi định dạng. Với %s, printf đọc từng byte từ địa chỉ của i cho đến byte 00. Trên máy little-endian, i = 0x00646c72 nằm trong bộ nhớ theo thứ tự 72 6c 64 00, từ địa chỉ thấp đến cao. Ba byte đầu tương ứng với r, l, d; ghép sau " Wo" ta được " World".
+Trên máy big-endian phải đặt i = 0x726c6400 để các byte vẫn xuất hiện theo thứ tự 72 6c 64 00. Giữ nguyên 57616 vì %x chuyển giá trị số sang hệ 16.
+
+Câu 6. Thiếu đối số của printf
+Trong printf("x=%d y=%d", 3), 3 ứng với %d đầu tiên. Khi xử lý %d thứ hai, printf lấy tiếp một đối số kiểu int dù bên gọi chưa truyền đối số đó. Theo quy ước của bản build này, đây là vị trí đối số tương ứng với a2. Hành vi trong C là không xác định, nên không thể dự đoán một giá trị cụ thể sau y=.
