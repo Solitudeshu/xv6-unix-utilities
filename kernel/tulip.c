@@ -12,7 +12,55 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
+enum {
+  TX_RING_SIZE = 4,
+  RX_RING_SIZE = 4,
+  RX_BUFFER_SIZE = 1020,
 
+  CSR_RX_RING = 3,
+  CSR_TX_RING = 4,
+  CSR_OP_MODE = 6,
+  CSR_INT_ENABLE = 7,
+};
+
+#define DESC_OWN    (1U << 31)
+#define TX_END_RING (1U << 25)
+#define RX_END_RING (1U << 25)
+
+#define CSR7_NIE    (1U << 16)
+#define CSR7_RIE    (1U << 6)
+#define CSR7_TIE    (1U << 0)
+
+#define CSR6_MBO    (1U << 25)
+#define CSR6_ST     (1U << 13)
+#define CSR6_PR     (1U << 6)
+#define CSR6_SR     (1U << 1)
+
+struct tulip_tx_desc {
+  uint32 tdes0;
+  uint32 tdes1;
+  uint32 tdes2;
+  uint32 tdes3;
+};
+
+struct tulip_rx_desc {
+  uint32 rdes0;
+  uint32 rdes1;
+  uint32 rdes2;
+  uint32 rdes3;
+};
+
+static volatile struct tulip_tx_desc tx_ring[TX_RING_SIZE]
+  __attribute__((aligned(16)));
+static volatile struct tulip_rx_desc rx_ring[RX_RING_SIZE]
+  __attribute__((aligned(16)));
+static volatile uint64 *tulip_csrs;
+
+static void
+tulip_write_csr(int reg, uint32 value)
+{
+  *(volatile uint32 *)&tulip_csrs[reg] = value;
+}
 
 //
 // called by pci_init().
@@ -22,8 +70,28 @@
 void
 tulip_init(volatile uint64 *csrs)
 {
-  // Your code here.
-  
+  tulip_csrs = csrs;
+  tx_ring[TX_RING_SIZE - 1].tdes1 = TX_END_RING;
+
+  for (int i = 0; i < RX_RING_SIZE; i++) {
+    char *buf = kalloc();
+    if (buf == 0)
+      panic("tulip: cannot allocate RX buffer");
+
+    rx_ring[i].rdes2 = (uint32)(uint64)buf;
+    rx_ring[i].rdes1 = RX_BUFFER_SIZE;
+    if (i == RX_RING_SIZE - 1)
+      rx_ring[i].rdes1 |= RX_END_RING;
+
+    rx_ring[i].rdes0 = DESC_OWN;
+  }
+
+  __sync_synchronize();
+
+  tulip_write_csr(CSR_RX_RING, (uint32)(uint64)rx_ring);
+  tulip_write_csr(CSR_TX_RING, (uint32)(uint64)tx_ring);
+  tulip_write_csr(CSR_INT_ENABLE, CSR7_NIE | CSR7_RIE | CSR7_TIE);
+  tulip_write_csr(CSR_OP_MODE, CSR6_MBO | CSR6_ST | CSR6_PR | CSR6_SR);
 }
 
 
