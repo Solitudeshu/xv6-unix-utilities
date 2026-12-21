@@ -1,0 +1,15 @@
+Câu 1. Quyền sở hữu và thu hồi buffer truyền
+
+tulip_xmit() phải trả về ngay sau khi giao khung cho NIC để bên gọi
+có thể tiếp tục làm việc trong khi phần cứng truyền bất đồng bộ.
+Nếu descriptor kế tiếp vẫn thuộc NIC, hàm trả -1 ngay vì vòng TX đầy.
+
+Sau khi tulip_xmit() trả thành công, NIC có thể vẫn đang đọc buffer
+bằng DMA. Nếu giải phóng buffer ngay, vùng nhớ có thể được cấp lại
+và ghi đè trước khi NIC đọc xong, làm sai dữ liệu truyền.
+
+Driver chỉ giải phóng buffer sau khi NIC đã xóa bit OWN của descriptor.
+tulip_intr() thu hồi các buffer đã hoàn tất khi quét vòng TX sau ngắt.
+Nếu handler chưa thu hồi, tulip_xmit() giải phóng buffer cũ khi chuẩn
+bị dùng lại descriptor đó. Cả hai đường đều giữ tx_lock và đặt con trỏ
+buffer về 0 sau khi giải phóng để tránh giải phóng hai lần.

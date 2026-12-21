@@ -17,6 +17,9 @@ enum {
   RX_RING_SIZE = 4,
   RX_BUFFER_SIZE = 1020,
 
+  CSR_TX_POLL = 1,
+  CSR_STATUS = 5,
+  TX_BUFFER_MAX = 0x7ff,
   CSR_RX_RING = 3,
   CSR_TX_RING = 4,
   CSR_OP_MODE = 6,
@@ -25,6 +28,9 @@ enum {
 
 #define DESC_OWN    (1U << 31)
 #define TX_END_RING (1U << 25)
+#define TX_FIRST    (1U << 29)
+#define TX_LAST     (1U << 30)
+#define TX_INT      (1U << 31)
 #define RX_END_RING (1U << 25)
 
 #define CSR7_NIE    (1U << 16)
@@ -56,6 +62,10 @@ static volatile struct tulip_rx_desc rx_ring[RX_RING_SIZE]
   __attribute__((aligned(16)));
 static volatile uint64 *tulip_csrs;
 
+static struct spinlock tx_lock;
+static int tx_next;
+static char *tx_buffers[TX_RING_SIZE];
+
 static void
 tulip_write_csr(int reg, uint32 value)
 {
@@ -71,6 +81,7 @@ void
 tulip_init(volatile uint64 *csrs)
 {
   tulip_csrs = csrs;
+  initlock(&tx_lock, "tulip_tx");
   tx_ring[TX_RING_SIZE - 1].tdes1 = TX_END_RING;
 
   for (int i = 0; i < RX_RING_SIZE; i++) {
@@ -95,15 +106,64 @@ tulip_init(volatile uint64 *csrs)
 }
 
 
-//
-// buf contains an ethernet frame.
-// tulip_xmit() should ask the tulip NIC to transmit the packet.
-// the tulip driver should kfree(buf) when it's done.
-//
-void
+// The caller holds tx_lock.
+static void
+tulip_tx_reclaim(int slot)
+{
+  if (tx_buffers[slot] == 0 || (tx_ring[slot].tdes0 & DESC_OWN))
+    return;
+
+  __sync_synchronize();
+  kfree(tx_buffers[slot]);
+  tx_buffers[slot] = 0;
+}
+
+// Success transfers ownership of buf to the driver.
+// On error the caller still owns buf.
+int
 tulip_xmit(char *buf, int len)
 {
-  // Your code here.
-  
+  if (buf == 0 || len <= 0 || len > TX_BUFFER_MAX)
+    return -1;
+
+  acquire(&tx_lock);
+
+  int slot = tx_next;
+  volatile struct tulip_tx_desc *desc = &tx_ring[slot];
+  if (desc->tdes0 & DESC_OWN) {
+    release(&tx_lock);
+    return -1;
+  }
+
+  // Reclaim the prior frame if the completion IRQ has not done so yet.
+  tulip_tx_reclaim(slot);
+
+  tx_buffers[slot] = buf;
+  desc->tdes2 = (uint32)(uint64)buf;
+  desc->tdes1 = (desc->tdes1 & TX_END_RING)
+                | TX_FIRST | TX_LAST | TX_INT | (uint32)len;
+
+  __sync_synchronize();
+  desc->tdes0 = DESC_OWN;
+  tx_next = (slot + 1) % TX_RING_SIZE;
+
+  __sync_synchronize();
+  tulip_write_csr(CSR_TX_POLL, 1);
+  release(&tx_lock);
+  return 0;
+}
+
+// Handle TX completions. Task 3 adds processing of received frames.
+void
+tulip_intr(void)
+{
+  acquire(&tx_lock);
+
+  uint32 status = *(volatile uint32 *)&tulip_csrs[CSR_STATUS];
+  tulip_write_csr(CSR_STATUS, status);
+  for (int slot = 0; slot < TX_RING_SIZE; slot++)
+    tulip_tx_reclaim(slot);
+
+  release(&tx_lock);
 }
 

@@ -175,7 +175,10 @@ sys_send(void)
     return -1;
   }
 
-  tulip_xmit(buf, total);
+  if (tulip_xmit(buf, total) < 0) {
+    kfree(buf);
+    return -1;
+  }
 
   return 0;
 }
@@ -214,7 +217,6 @@ arp_rx(char *inbuf)
     return;
   }
   printk("arp_rx: received an ARP packet\n");
-  seen_arp = 1;
 
   struct eth *ineth = (struct eth *) inbuf;
   struct arp *inarp = (struct arp *) (ineth + 1);
@@ -240,7 +242,10 @@ arp_rx(char *inbuf)
   memmove(arp->tha, ineth->shost, ETHADDR_LEN);
   arp->tip = inarp->sip;
 
-  tulip_xmit(buf, sizeof(*eth) + sizeof(*arp));
+  if (tulip_xmit(buf, sizeof(*eth) + sizeof(*arp)) == 0)
+    seen_arp = 1;
+  else
+    kfree(buf);
 
   kfree(inbuf);
 }
