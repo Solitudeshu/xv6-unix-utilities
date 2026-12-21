@@ -194,9 +194,8 @@ ip_rx(char *buf, int len)
 
   printk("."); // help Tulip receive debugging; delete if you want to.
 
-  //
-  // Your code here.
-  //
+  // Drop the packet until IP receive processing is implemented.
+  kfree(buf);
   
 }
 

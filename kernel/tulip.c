@@ -12,12 +12,17 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
+#include "net.h"
 enum {
   TX_RING_SIZE = 4,
   RX_RING_SIZE = 4,
   RX_BUFFER_SIZE = 1020,
 
   CSR_TX_POLL = 1,
+  CSR_RX_POLL = 2,
+  RX_FRAME_LEN_SHIFT = 16,
+  RX_FRAME_LEN_MASK = 0x3fff,
+  ETH_FCS_SIZE = 4,
   CSR_STATUS = 5,
   TX_BUFFER_MAX = 0x7ff,
   CSR_RX_RING = 3,
@@ -32,6 +37,9 @@ enum {
 #define TX_LAST     (1U << 30)
 #define TX_INT      (1U << 31)
 #define RX_END_RING (1U << 25)
+#define RX_FIRST    (1U << 9)
+#define RX_LAST     (1U << 8)
+#define RX_ERROR    (1U << 15)
 
 #define CSR7_NIE    (1U << 16)
 #define CSR7_RIE    (1U << 6)
@@ -64,6 +72,7 @@ static volatile uint64 *tulip_csrs;
 
 static struct spinlock tx_lock;
 static int tx_next;
+static int rx_next;
 static char *tx_buffers[TX_RING_SIZE];
 
 static void
@@ -153,7 +162,41 @@ tulip_xmit(char *buf, int len)
   return 0;
 }
 
-// Handle TX completions. Task 3 adds processing of received frames.
+static void
+tulip_recv(void)
+{
+  for (;;) {
+    volatile struct tulip_rx_desc *desc = &rx_ring[rx_next];
+    uint32 status = desc->rdes0;
+
+    if (status & DESC_OWN)
+      break;
+
+    __sync_synchronize();
+    char *buf = (char *)(uint64)desc->rdes2;
+    int frame_len = (status >> RX_FRAME_LEN_SHIFT) & RX_FRAME_LEN_MASK;
+    char *replacement = 0;
+
+    // Only deliver a complete, error-free frame from this buffer.
+    if ((status & (RX_FIRST | RX_LAST | RX_ERROR)) == (RX_FIRST | RX_LAST)
+        && frame_len >= sizeof(struct eth) + ETH_FCS_SIZE
+        && frame_len <= RX_BUFFER_SIZE)
+      replacement = kalloc();
+
+    // If allocation fails or the frame is invalid, reuse this buffer.
+    if (replacement != 0)
+      desc->rdes2 = (uint32)(uint64)replacement;
+
+    __sync_synchronize();
+    desc->rdes0 = DESC_OWN;
+    rx_next = (rx_next + 1) % RX_RING_SIZE;
+
+    if (replacement != 0)
+      net_rx(buf, frame_len - ETH_FCS_SIZE);
+  }
+}
+
+// Acknowledge the interrupt, reclaim TX buffers, and drain RX.
 void
 tulip_intr(void)
 {
@@ -165,5 +208,9 @@ tulip_intr(void)
     tulip_tx_reclaim(slot);
 
   release(&tx_lock);
+
+  tulip_recv();
+  __sync_synchronize();
+  tulip_write_csr(CSR_RX_POLL, 1);
 }
 

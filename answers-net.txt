@@ -13,3 +13,18 @@ tulip_intr() thu hồi các buffer đã hoàn tất khi quét vòng TX sau ngắ
 Nếu handler chưa thu hồi, tulip_xmit() giải phóng buffer cũ khi chuẩn
 bị dùng lại descriptor đó. Cả hai đường đều giữ tx_lock và đặt con trỏ
 buffer về 0 sau khi giải phóng để tránh giải phóng hai lần.
+
+Câu 2. Quyền sở hữu descriptor nhận và vai trò của CSR2
+
+OWN = 1 nghĩa là descriptor thuộc NIC và NIC có thể ghi dữ liệu
+vào buffer bằng DMA. Khi nhận xong, NIC xóa OWN để trả descriptor
+cho driver. Driver xử lý khung, chuẩn bị buffer nhận rồi đặt OWN
+về 1 để giao descriptor lại cho NIC.
+
+Nếu trình xử lý ngắt quên đặt lại OWN, NIC không thể dùng lại các
+descriptor đó. Khi vòng nhận hết descriptor thuộc NIC, việc nhận
+có thể tạm dừng và các gói đến tiếp theo có thể bị bỏ.
+
+Ghi 1 vào CSR2 ở cuối trình xử lý ngắt yêu cầu NIC kiểm tra lại vòng
+nhận sau khi driver đã trả các descriptor. Nhờ đó, NIC có thể tiếp
+tục nhận nếu trước đó đã tạm dừng vì hết descriptor.
