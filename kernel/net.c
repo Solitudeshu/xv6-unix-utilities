@@ -132,10 +132,56 @@ sys_unbind(void)
 uint64
 sys_recv(void)
 {
-  //
-  // Your code here.
-  //
-  return -1;
+  int dport, maxlen;
+  uint64 src_addr, sport_addr, buf_addr;
+  struct proc *p = myproc();
+  struct udp_queue *queue;
+
+  argint(0, &dport);
+  argaddr(1, &src_addr);
+  argaddr(2, &sport_addr);
+  argaddr(3, &buf_addr);
+  argint(4, &maxlen);
+  if (dport < 0 || dport >= UDP_PORT_COUNT || maxlen < 0)
+    return -1;
+
+  acquire(&netlock);
+  for (;;) {
+    queue = udp_ports[dport];
+    if (queue == 0 || killed(p)) {
+      release(&netlock);
+      return -1;
+    }
+    if (queue->count > 0)
+      break;
+
+    sleep_prepare(&udp_ports[dport]);
+    release(&netlock);
+    sleep();
+    acquire(&netlock);
+  }
+
+  struct udp_packet packet = queue->packets[queue->head];
+  queue->packets[queue->head].buf = 0;
+  queue->head = (queue->head + 1) % UDP_QUEUE_CAPACITY;
+  queue->count--;
+  release(&netlock);
+
+  int count = packet.payload_len;
+  if (count > maxlen)
+    count = maxlen;
+
+  int result = count;
+  if (copyout(p->pagetable, p->sz, src_addr, (char *)&packet.src,
+              sizeof(packet.src)) < 0 ||
+      copyout(p->pagetable, p->sz, sport_addr, (char *)&packet.sport,
+              sizeof(packet.sport)) < 0 ||
+      copyout(p->pagetable, p->sz, buf_addr,
+              packet.buf + packet.payload_offset, count) < 0)
+    result = -1;
+
+  kfree(packet.buf);
+  return result;
 }
 
 // This code is lifted from FreeBSD's ping.c, and is copyright by the Regents
