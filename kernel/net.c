@@ -20,6 +20,17 @@ static uint8 host_mac[ETHADDR_LEN] = { 0x52, 0x55, 0x0a, 0x00, 0x02, 0x02 };
 
 static struct spinlock netlock;
 
+#define UDP_PORT_COUNT 65536
+#define UDP_QUEUE_CAPACITY 16
+
+struct udp_queue {
+  char *packets[UDP_QUEUE_CAPACITY];
+  int head;
+  int count;
+};
+
+static struct udp_queue *udp_ports[UDP_PORT_COUNT];
+
 void
 netinit(void)
 {
@@ -35,13 +46,30 @@ netinit(void)
 uint64
 sys_bind(void)
 {
-  //
-  // Your code here.
-  //
+  int port;
+  struct udp_queue *queue;
 
-  return -1;
+  argint(0, &port);
+  if (port < 0 || port >= UDP_PORT_COUNT)
+    return -1;
+
+  acquire(&netlock);
+  if (udp_ports[port] != 0) {
+    release(&netlock);
+    return -1;
+  }
+
+  queue = kalloc();
+  if (queue == 0) {
+    release(&netlock);
+    return -1;
+  }
+
+  memset(queue, 0, sizeof(*queue));
+  udp_ports[port] = queue;
+  release(&netlock);
+  return 0;
 }
-
 //
 // unbind(int port)
 // release any resources previously created by bind(port);
@@ -50,10 +78,30 @@ sys_bind(void)
 uint64
 sys_unbind(void)
 {
-  //
-  // Your code here.
-  //
+  int port;
+  struct udp_queue *queue;
 
+  argint(0, &port);
+  if (port < 0 || port >= UDP_PORT_COUNT)
+    return -1;
+
+  acquire(&netlock);
+  queue = udp_ports[port];
+  if (queue == 0) {
+    release(&netlock);
+    return -1;
+  }
+
+  udp_ports[port] = 0;
+  wakeup(&udp_ports[port]);
+  release(&netlock);
+
+  for (int i = 0; i < queue->count; i++) {
+    int index = (queue->head + i) % UDP_QUEUE_CAPACITY;
+    kfree(queue->packets[index]);
+  }
+
+  kfree(queue);
   return 0;
 }
 
