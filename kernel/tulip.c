@@ -41,6 +41,9 @@ enum {
 #define RX_LAST     (1U << 8)
 #define RX_ERROR    (1U << 15)
 
+#define CSR5_RI     (1U << 6)
+#define CSR5_TI     (1U << 0)
+
 #define CSR7_NIE    (1U << 16)
 #define CSR7_RIE    (1U << 6)
 #define CSR7_TIE    (1U << 0)
@@ -200,17 +203,23 @@ tulip_recv(void)
 void
 tulip_intr(void)
 {
-  acquire(&tx_lock);
+  uint32 status;
 
-  uint32 status = *(volatile uint32 *)&tulip_csrs[CSR_STATUS];
-  tulip_write_csr(CSR_STATUS, status);
-  for (int slot = 0; slot < TX_RING_SIZE; slot++)
-    tulip_tx_reclaim(slot);
+  do {
+    acquire(&tx_lock);
+    status = *(volatile uint32 *)&tulip_csrs[CSR_STATUS];
+    tulip_write_csr(CSR_STATUS, status);
+    for (int slot = 0; slot < TX_RING_SIZE; slot++)
+      tulip_tx_reclaim(slot);
+    release(&tx_lock);
 
-  release(&tx_lock);
+    tulip_recv();
+    __sync_synchronize();
+    tulip_write_csr(CSR_RX_POLL, 1);
 
-  tulip_recv();
-  __sync_synchronize();
-  tulip_write_csr(CSR_RX_POLL, 1);
+    // An RX or TX event can arrive while acknowledging the previous one.
+    // Drain any remaining events before completing the interrupt at the PLIC.
+    status = *(volatile uint32 *)&tulip_csrs[CSR_STATUS];
+  } while (status & (CSR5_RI | CSR5_TI));
 }
 
