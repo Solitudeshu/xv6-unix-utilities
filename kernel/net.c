@@ -22,9 +22,18 @@ static struct spinlock netlock;
 
 #define UDP_PORT_COUNT 65536
 #define UDP_QUEUE_CAPACITY 16
+#define IPV4_FRAGMENT_MASK 0x3fff
+
+struct udp_packet {
+  char *buf;
+  uint32 src;
+  uint16 sport;
+  uint16 payload_offset;
+  uint16 payload_len;
+};
 
 struct udp_queue {
-  char *packets[UDP_QUEUE_CAPACITY];
+  struct udp_packet packets[UDP_QUEUE_CAPACITY];
   int head;
   int count;
 };
@@ -98,7 +107,7 @@ sys_unbind(void)
 
   for (int i = 0; i < queue->count; i++) {
     int index = (queue->head + i) % UDP_QUEUE_CAPACITY;
-    kfree(queue->packets[index]);
+    kfree(queue->packets[index].buf);
   }
 
   kfree(queue);
@@ -234,17 +243,60 @@ sys_send(void)
 void
 ip_rx(char *buf, int len)
 {
-  // don't delete this printk; make grade depends on it.
-  static int seen_ip = 0;
-  if(seen_ip == 0)
+  static int seen_ip;
+  struct ip ip;
+  struct udp udp;
+  const int eth_len = sizeof(struct eth);
+  const int udp_header_len = sizeof(udp);
+
+  if (!seen_ip) {
     printk("ip_rx: received an IP packet\n");
-  seen_ip = 1;
+    seen_ip = 1;
+  }
 
-  printk("."); // help Tulip receive debugging; delete if you want to.
+  if (len < eth_len + (int)sizeof(ip))
+    goto drop;
 
-  // Drop the packet until IP receive processing is implemented.
+  memmove(&ip, buf + eth_len, sizeof(ip));
+  int ip_header_len = (ip.ip_vhl & 0x0f) * 4;
+  int ip_len = ntohs(ip.ip_len);
+  if ((ip.ip_vhl >> 4) != 4 || ip.ip_p != IPPROTO_UDP ||
+      ip_header_len < (int)sizeof(ip) ||
+      ip_len < ip_header_len + udp_header_len ||
+      ip_len > len - eth_len ||
+      (ntohs(ip.ip_off) & IPV4_FRAGMENT_MASK) != 0)
+    goto drop;
+
+  memmove(&udp, buf + eth_len + ip_header_len, sizeof(udp));
+  int udp_len = ntohs(udp.ulen);
+  if (udp_len < udp_header_len || udp_len > ip_len - ip_header_len)
+    goto drop;
+
+  uint16 dport = ntohs(udp.dport);
+  struct udp_packet packet = {
+    .buf = buf,
+    .src = ntohl(ip.ip_src),
+    .sport = ntohs(udp.sport),
+    .payload_offset = eth_len + ip_header_len + udp_header_len,
+    .payload_len = udp_len - udp_header_len,
+  };
+
+  acquire(&netlock);
+  struct udp_queue *queue = udp_ports[dport];
+  if (queue == 0 || queue->count == UDP_QUEUE_CAPACITY) {
+    release(&netlock);
+    goto drop;
+  }
+
+  int tail = (queue->head + queue->count) % UDP_QUEUE_CAPACITY;
+  queue->packets[tail] = packet;
+  queue->count++;
+  wakeup(&udp_ports[dport]);
+  release(&netlock);
+  return;
+
+drop:
   kfree(buf);
-  
 }
 
 //

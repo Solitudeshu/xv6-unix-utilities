@@ -28,3 +28,15 @@ có thể tạm dừng và các gói đến tiếp theo có thể bị bỏ.
 Ghi 1 vào CSR2 ở cuối trình xử lý ngắt yêu cầu NIC kiểm tra lại vòng
 nhận sau khi driver đã trả các descriptor. Nhờ đó, NIC có thể tiếp
 tục nhận nếu trước đó đã tạm dừng vì hết descriptor.
+
+Câu 3. Giới hạn hàng đợi nhận UDP theo cổng
+
+Giới hạn tối đa 16 gói chờ cho mỗi cổng giúp kiểm soát bộ nhớ
+dùng cho các buffer nhận UDP. Nếu gói đến nhanh hơn tốc độ đọc,
+hoặc chương trình đã bind nhưng không gọi recv(), các gói chưa
+đọc sẽ tiếp tục giữ bộ nhớ kernel. Hàng đợi tăng không giới hạn
+có thể làm cạn bộ nhớ và ảnh hưởng đến các lần cấp phát khác.
+
+Áp dụng giới hạn riêng cho từng cổng. Khi cổng đích đã đủ 16 gói,
+loại bỏ gói mới và giải phóng buffer tương ứng. Các cổng khác
+vẫn nhận gói nếu hàng đợi của chúng còn chỗ.
