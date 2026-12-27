@@ -18,6 +18,7 @@ static uint32 local_ip = MAKE_IP_ADDR(10, 0, 2, 15);
 // qemu host's ethernet address.
 static uint8 host_mac[ETHADDR_LEN] = { 0x52, 0x55, 0x0a, 0x00, 0x02, 0x02 };
 
+// Protects udp_ports and the receive queues.
 static struct spinlock netlock;
 
 #define UDP_PORT_COUNT 65536
@@ -101,6 +102,7 @@ sys_unbind(void)
     return -1;
   }
 
+  // Detach the queue so we can free it without holding netlock.
   udp_ports[port] = 0;
   wakeup(&udp_ports[port]);
   release(&netlock);
@@ -155,6 +157,7 @@ sys_recv(void)
     if (queue->count > 0)
       break;
 
+    // Register before dropping netlock so we don't miss a wakeup.
     sleep_prepare(&udp_ports[dport]);
     release(&netlock);
     sleep();
@@ -327,6 +330,7 @@ ip_rx(char *buf, int len)
     .payload_len = udp_len - udp_header_len,
   };
 
+  // Keep unbind() from freeing the queue while we add a packet.
   acquire(&netlock);
   struct udp_queue *queue = udp_ports[dport];
   if (queue == 0 || queue->count == UDP_QUEUE_CAPACITY) {
@@ -397,7 +401,7 @@ arp_rx(char *inbuf)
 
 //
 // the tulip driver should call net_rx() for each
-// packet received. net_rx() always calls kfree(buf).
+// packet received. net_rx() either queues buf or frees it.
 //
 void
 net_rx(char *buf, int len)
